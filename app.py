@@ -103,6 +103,12 @@ def entry_form(prefix, fk, n_key):
             entries.append({"akun": acc, "jumlah": amt})
     return entries
 
+def nav_btn(label, target_page):
+    """Tombol navigasi ke halaman berikutnya."""
+    if st.button(label, type="primary"):
+        st.session_state.active_page = target_page
+        st.rerun()
+
 def jurnal_table(jurnal_list, cur, ref_label="JU"):
     """Build dataframe rows dari list jurnal entries."""
     rows = []
@@ -165,6 +171,19 @@ if active == "setup":
     st.title("⚙️ Setup Perusahaan")
     st.caption("Isi data perusahaan sebelum memulai siklus akuntansi")
 
+    # ── Inisialisasi ob_rows dari opening_balances yang tersimpan ──────────
+    # ob_rows = list of {"akun": str, "debit": float, "kredit": float}
+    if "ob_rows" not in st.session_state:
+        ob = st.session_state.opening_balances
+        if ob:
+            st.session_state.ob_rows = [
+                {"akun": akun, "debit": v.get("debit", 0), "kredit": v.get("kredit", 0)}
+                for akun, v in ob.items()
+            ]
+        else:
+            st.session_state.ob_rows = []
+
+    # ── Form info perusahaan (di dalam st.form) ────────────────────────────
     with st.form("form_setup"):
         c1, c2 = st.columns(2)
         with c1:
@@ -182,29 +201,91 @@ if active == "setup":
             ["IDR — Rupiah (Rp)", "USD — Dollar ($)"],
             index=0 if st.session_state.perusahaan.get("currency","IDR")=="IDR" else 1)
 
-        st.markdown("#### Saldo Awal (Opsional)")
-        st.info("💡 Isi jika ada neraca saldo dari periode sebelumnya. Kosongkan jika perusahaan baru.")
-        n_ob = st.number_input("Jumlah akun saldo awal", 0, 20, 0, key="n_ob")
-        ob_data = []
-        for i in range(int(n_ob)):
-            c1, c2, c3 = st.columns([3,2,2])
-            with c1: acc = st.text_input(f"Akun {i+1}", key=f"ob_acc_{i}")
-            with c2: dbt = st.number_input(f"Debit {i+1}", min_value=0.0, key=f"ob_d_{i}", format="%.0f")
-            with c3: krd = st.number_input(f"Kredit {i+1}", min_value=0.0, key=f"ob_k_{i}", format="%.0f")
-            if acc.strip(): ob_data.append((acc.strip(), dbt, krd))
+        submitted = st.form_submit_button("💾 Simpan & Lanjut ke Jurnal Umum →",
+                                          use_container_width=True)
 
-        if st.form_submit_button("💾 Simpan & Lanjut ke Jurnal Umum →", use_container_width=True):
-            if not nama or not pemilik or not periode:
-                st.error("Nama perusahaan, pemilik, dan periode wajib diisi!")
-            else:
-                cur_code = "USD" if "USD" in currency else "IDR"
-                st.session_state.perusahaan = {"nama":nama,"pemilik":pemilik,
-                    "periode":periode,"jenis":jenis,"currency":cur_code}
-                st.session_state.opening_balances = {
-                    acc:{"debit":d,"kredit":k} for acc,d,k in ob_data}
-                st.session_state.setup_done  = True
-                st.session_state.active_page = "jurnal"
-                st.rerun()
+    # ── Saldo Awal — di LUAR form biar bisa tambah/hapus baris dinamis ─────
+    st.markdown("---")
+    st.markdown("#### Saldo Awal (Opsional)")
+    st.info("💡 Isi jika ada neraca saldo dari periode sebelumnya. Kosongkan jika perusahaan baru.")
+
+    # Header kolom
+    if st.session_state.ob_rows:
+        hc1, hc2, hc3, hc4 = st.columns([3, 2, 2, 0.5])
+        hc1.markdown("<small style='color:#5a6080; font-weight:600;'>NAMA AKUN</small>", unsafe_allow_html=True)
+        hc2.markdown("<small style='color:#5a6080; font-weight:600;'>DEBIT</small>",     unsafe_allow_html=True)
+        hc3.markdown("<small style='color:#5a6080; font-weight:600;'>KREDIT</small>",    unsafe_allow_html=True)
+
+    # Render baris saldo awal
+    to_delete = None
+    for i, row in enumerate(st.session_state.ob_rows):
+        c1, c2, c3, c4 = st.columns([3, 2, 2, 0.5])
+        with c1:
+            row["akun"]   = st.text_input(f"Akun", value=row["akun"],
+                                           placeholder="cth: Kas", key=f"ob_acc_{i}",
+                                           label_visibility="collapsed")
+        with c2:
+            row["debit"]  = st.number_input(f"Debit", value=float(row["debit"]),
+                                             min_value=0.0, key=f"ob_d_{i}", format="%.0f",
+                                             label_visibility="collapsed")
+        with c3:
+            row["kredit"] = st.number_input(f"Kredit", value=float(row["kredit"]),
+                                             min_value=0.0, key=f"ob_k_{i}", format="%.0f",
+                                             label_visibility="collapsed")
+        with c4:
+            if st.button("✕", key=f"ob_del_{i}", help="Hapus baris ini"):
+                to_delete = i
+
+    # Hapus baris yang diklik
+    if to_delete is not None:
+        st.session_state.ob_rows.pop(to_delete)
+        st.rerun()
+
+    # Tombol tambah baris
+    if st.button("+ Tambah Akun Saldo Awal"):
+        st.session_state.ob_rows.append({"akun": "", "debit": 0.0, "kredit": 0.0})
+        st.rerun()
+
+    # Ringkasan saldo tersimpan
+    if st.session_state.opening_balances:
+        n = len(st.session_state.opening_balances)
+        st.success(f"✓ {n} akun saldo awal tersimpan — akan ikut terbawa ke Buku Besar & Neraca Saldo")
+
+    # ── Proses simpan ──────────────────────────────────────────────────────
+    if submitted:
+        if not nama or not pemilik or not periode:
+            st.error("Nama perusahaan, pemilik, dan periode wajib diisi!")
+        else:
+            cur_code = "USD" if "USD" in currency else "IDR"
+            st.session_state.perusahaan = {
+                "nama": nama, "pemilik": pemilik,
+                "periode": periode, "jenis": jenis, "currency": cur_code
+            }
+            # Simpan saldo awal dari ob_rows
+            st.session_state.opening_balances = {
+                row["akun"]: {"debit": row["debit"], "kredit": row["kredit"]}
+                for row in st.session_state.ob_rows
+                if row["akun"].strip()
+            }
+            # Reset ob_rows agar sync ulang dari opening_balances
+            del st.session_state["ob_rows"]
+            st.session_state.setup_done  = True
+            st.session_state.active_page = "jurnal"
+            st.rerun()
+
+    # Info data tersimpan
+    if st.session_state.setup_done:
+        p = st.session_state.perusahaan
+        st.markdown("---")
+        st.markdown(
+            f"✅ **{p['nama']}** · {p['pemilik']} · {p['periode']} · "
+            f"**{p.get('currency','IDR')}**"
+            + (f" · Saldo Awal: **{len(st.session_state.opening_balances)} akun**"
+               if st.session_state.opening_balances else "")
+        )
+        if st.button("→ Lanjut ke Jurnal Umum", type="primary"):
+            st.session_state.active_page = "jurnal"
+            st.rerun()
 
 # ══════════════════════════════════════════════════════════════════════════
 # 1. JURNAL UMUM
@@ -257,8 +338,14 @@ elif active == "jurnal":
         c1,c2 = st.columns(2)
         c1.metric("Total Debit", fmt(total_all)); c2.metric("Total Kredit", fmt(total_all))
 
-        b = export_jurnal(st.session_state.jurnal, p, cur)
-        xls_btn(b, f"Jurnal_Umum_{p['periode'].replace(' ','_')}.xlsx")
+        # Tombol navigasi ke buku besar
+        st.divider()
+        c1, c2 = st.columns([3,1])
+        with c1:
+            b = export_jurnal(st.session_state.jurnal, p, cur)
+            xls_btn(b, f"Jurnal_Umum_{p['periode'].replace(' ','_')}.xlsx")
+        with c2:
+            nav_btn("→ Posting ke Buku Besar", "buku_besar")
         st.divider()
         with st.expander("🗑️ Hapus Transaksi Tertentu"):
             for i, e in enumerate(st.session_state.jurnal):
@@ -280,8 +367,13 @@ elif active == "buku_besar":
     st.caption(f"{p['nama']} · {p['periode']}")
 
     bb = get_bb(with_ajp=True)
-    b  = export_buku_besar(bb, p, cur)
-    xls_btn(b, f"Buku_Besar_{p['periode'].replace(' ','_')}.xlsx")
+    c1, c2 = st.columns([3,1])
+    with c1:
+        b = export_buku_besar(bb, p, cur)
+        xls_btn(b, f"Buku_Besar_{p['periode'].replace(' ','_')}.xlsx")
+    with c2:
+        nav_btn("→ Neraca Saldo", "neraca_saldo")
+    st.divider()
 
     selected = st.multiselect("Filter Akun (kosong = semua)", list(bb.keys()))
     show = selected if selected else list(bb.keys())
@@ -323,8 +415,13 @@ elif active == "neraca_saldo":
     c2.metric("Total Kredit", fmt(total_k))
     c3.metric("Status", "✅ Balance" if balance else "❌ Tidak Balance")
 
-    b = export_neraca_saldo(ns, p, cur)
-    xls_btn(b, f"Neraca_Saldo_{p['periode'].replace(' ','_')}.xlsx")
+    c1, c2 = st.columns([3,1])
+    with c1:
+        b = export_neraca_saldo(ns, p, cur)
+        xls_btn(b, f"Neraca_Saldo_{p['periode'].replace(' ','_')}.xlsx")
+    with c2:
+        nav_btn("→ Jurnal Penyesuaian", "penyesuaian")
+    st.divider()
 
     tbl_header(p["nama"], "Neraca Saldo / Trial Balance", f"Per {p['periode']}")
     rows = [{"No. Rek": r["kode"], "Nama Akun": r["akun"],
@@ -391,8 +488,12 @@ elif active == "penyesuaian":
         rows = jurnal_table(st.session_state.jurnal_penyesuaian, cur, ref_label="AJP")
         st.dataframe(pd.DataFrame(rows), use_container_width=True, hide_index=True)
 
-        b = export_penyesuaian(st.session_state.jurnal_penyesuaian, p, cur)
-        xls_btn(b, f"Jurnal_Penyesuaian_{p['periode'].replace(' ','_')}.xlsx")
+        c1, c2 = st.columns([3,1])
+        with c1:
+            b = export_penyesuaian(st.session_state.jurnal_penyesuaian, p, cur)
+            xls_btn(b, f"Jurnal_Penyesuaian_{p['periode'].replace(' ','_')}.xlsx")
+        with c2:
+            nav_btn("→ Kertas Kerja", "kertas_kerja")
         st.divider()
         with st.expander("🗑️ Hapus AJP Tertentu"):
             for i, e in enumerate(st.session_state.jurnal_penyesuaian):
@@ -421,8 +522,13 @@ elif active == "kertas_kerja":
     else:
         st.error(f"❌ Rugi Bersih: {fmt(abs(laba))}")
 
-    b = export_kertas_kerja(kk, p, laba, cur)
-    xls_btn(b, f"Kertas_Kerja_{p['periode'].replace(' ','_')}.xlsx")
+    c1, c2 = st.columns([3,1])
+    with c1:
+        b = export_kertas_kerja(kk, p, laba, cur)
+        xls_btn(b, f"Kertas_Kerja_{p['periode'].replace(' ','_')}.xlsx")
+    with c2:
+        nav_btn("→ Laporan Keuangan", "laporan")
+    st.divider()
 
     tbl_header(p["nama"], "Kertas Kerja (Worksheet)", f"Per {p['periode']}")
 
@@ -479,8 +585,13 @@ elif active == "laporan":
     pm  = lap["perubahan_modal"]
     ner = lap["neraca"]
 
-    b = export_laporan(lap, cur)
-    xls_btn(b, f"Laporan_Keuangan_{p['periode'].replace(' ','_')}.xlsx")
+    c1, c2 = st.columns([3,1])
+    with c1:
+        b = export_laporan(lap, cur)
+        xls_btn(b, f"Laporan_Keuangan_{p['periode'].replace(' ','_')}.xlsx")
+    with c2:
+        nav_btn("→ Jurnal Penutup", "jurnal_penutup")
+    st.divider()
 
     tab1, tab2, tab3 = st.tabs(["📈 Laba Rugi", "📉 Perubahan Modal", "🏦 Neraca"])
 
@@ -563,8 +674,15 @@ elif active == "jurnal_penutup":
     lap = get_laporan()
     jp  = build_jurnal_penutup(lap, p["periode"])
 
-    b = export_jurnal_penutup(jp, p, cur)
-    xls_btn(b, f"Jurnal_Penutup_{p['periode'].replace(' ','_')}.xlsx")
+    c1, c2 = st.columns([3,1])
+    with c1:
+        b = export_jurnal_penutup(jp, p, cur)
+        xls_btn(b, f"Jurnal_Penutup_{p['periode'].replace(' ','_')}.xlsx")
+    with c2:
+        if st.button("⟳ Mulai Periode Baru"):
+            for k in list(st.session_state.keys()): del st.session_state[k]
+            init_state(); st.rerun()
+    st.divider()
 
     tbl_header(p["nama"], "Jurnal Penutup / Closing Entries", p["periode"])
 
